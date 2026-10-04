@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 const { JSDOM } = require("jsdom");
-const realexec = require("child_process").exec;
+const { execFile } = require("child_process");
 const fs = require("fs");
 const process = require('process');
 
@@ -156,11 +156,18 @@ async function url2html(url){
         let idle = lastFetchAt + FETCH_INTERVAL - Date.now();
         if (idle > 0) await sleep(idle);
 
+        // 不用 curl：Cloudflare 會依連線特徵直接回 403 擋掉 curl，Node 的 fetch 則可以通過
         console.log(` - fetching ${url}`);
-        let html = await exec(`curl -s '${url}' | iconv -f GB18030 | opencc`);
+        let response = await fetch(url);
+        let html = new TextDecoder('gb18030').decode(await response.arrayBuffer());
         lastFetchAt = Date.now();
 
-        if (!isRateLimited(html)) return html;
+        if (!isRateLimited(response, html)) {
+            if (!response.ok) {
+                throw new Error(`${url} 回應 HTTP ${response.status}，可能被 Cloudflare 擋下`);
+            }
+            return opencc(html);
+        }
 
         if (attempt >= FETCH_RETRY) {
             throw new Error(`${url} 連續 ${FETCH_RETRY} 次被流量限制擋下：${html.trim()}`);
@@ -174,8 +181,8 @@ async function url2html(url){
 
 // Cloudflare 擋下時 HTTP 狀態仍然是 200，內文只有「error code: 1015」，
 // 不特別檢查就會被當成正常頁面解析，然後靜默抓不到封面
-function isRateLimited(html){
-    return /^\s*error code: \d+\s*$/.test(html);
+function isRateLimited(response, html){
+    return 429 === response.status || /^\s*error code: \d+\s*$/.test(html);
 }
 
 async function sleep(ms) {
@@ -194,9 +201,10 @@ async function text2File(filename, content) {
     });
 }
 
-async function exec(cmd) {
+// 簡轉繁
+async function opencc(text) {
     return new Promise((resolve, reject) => {
-        realexec(cmd, (error, stdout, stderr) => {
+        let child = execFile('opencc', { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
             let  bad = (error ? error.message : null) || stderr;
             if (bad) {
                 reject(bad);
@@ -204,5 +212,6 @@ async function exec(cmd) {
             }
             resolve(stdout);
         });
+        child.stdin.end(text);
     });
 }

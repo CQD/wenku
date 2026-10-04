@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 const { JSDOM } = require("jsdom");
-const realexec = require("child_process").exec;
+const { exec: realexec, execFile } = require("child_process");
 const fs = require("fs");
 const process = require('process');
 
@@ -38,7 +38,8 @@ async function main() {
 
     if (CONFIG.cover && CONFIG.cover.match(/https?:\/\//)) {
         let coverLocalPath = `${BASEDIR}/tmpcover.jpg`;
-        await exec(`curl -s ${CONFIG.cover} > ${coverLocalPath}`);
+        let response = await fetchOk(CONFIG.cover);
+        await fs.promises.writeFile(coverLocalPath, Buffer.from(await response.arrayBuffer()));
         CONFIG.cover = coverLocalPath;
         CONFIG.removeExtra.push('tmpcover.jpg');
     }
@@ -151,7 +152,18 @@ async function makeEpub(files){
 }
 
 async function fetchHtml(url) {
-    return await exec(`curl -s '${url}' | iconv -f GB18030 | opencc`);
+    let response = await fetchOk(url);
+    let html = new TextDecoder('gb18030').decode(await response.arrayBuffer());
+    return opencc(html);
+}
+
+// 不用 curl：Cloudflare 會依連線特徵直接回 403 擋掉 curl，Node 的 fetch 則可以通過
+async function fetchOk(url) {
+    let response = await fetch(url);
+    if (!response.ok) {
+        throw new Error(`${url} 回應 HTTP ${response.status}，可能被 Cloudflare 擋下`);
+    }
+    return response;
 }
 
 async function text2File(filename, content) {
@@ -176,6 +188,21 @@ async function exec(cmd) {
             }
             resolve(stdout);
         });
+    });
+}
+
+// 簡轉繁
+async function opencc(text) {
+    return new Promise((resolve, reject) => {
+        let child = execFile('opencc', { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+            let  bad = (error ? error.message : null) || stderr;
+            if (bad) {
+                reject(bad);
+                return;
+            }
+            resolve(stdout);
+        });
+        child.stdin.end(text);
     });
 }
 
